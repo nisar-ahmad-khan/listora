@@ -26,6 +26,7 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
@@ -114,6 +115,8 @@ class Product(Base):
     photos_folder: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
     photos_names: Mapped[str] = mapped_column(Text, default="", nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="draft", nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_renewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_now, onupdate=_now, nullable=False
@@ -141,6 +144,8 @@ class Vehicle(Base):
     photos_folder: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
     photos_names: Mapped[str] = mapped_column(Text, default="", nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="draft", nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    last_renewed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=_now, onupdate=_now, nullable=False
@@ -156,6 +161,22 @@ class Vehicle(Base):
         parts = [str(self.year) if self.year else "", self.make, self.model]
         title = " ".join(part for part in parts if part).strip()
         return title or f"Vehicle #{self.id}"
+
+
+class Template(Base):
+    """Reusable title/description text with ``{placeholder}`` substitution."""
+
+    __tablename__ = "templates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(300), unique=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(50), default="both", nullable=False)
+    title_template: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    description_template: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_now, onupdate=_now, nullable=False
+    )
 
 
 class Group(Base):
@@ -257,9 +278,35 @@ class Setting(Base):
     value: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
 
+# Columns added after the first release. ``create_all`` never alters an
+# existing table, so pre-existing user databases need these added explicitly.
+_ADDED_COLUMNS = {
+    "products": ("published_at", "last_renewed_at"),
+    "vehicles": ("published_at", "last_renewed_at"),
+}
+
+
+def _migrate_added_columns(engine: Engine) -> None:
+    """Add post-release columns to existing tables (SQLite, idempotent)."""
+    with engine.begin() as connection:
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {
+                row[1]
+                for row in connection.execute(text(f"PRAGMA table_info({table})"))
+            }
+            if not existing:
+                continue  # table does not exist yet; create_all handles it
+            for column in columns:
+                if column not in existing:
+                    connection.execute(
+                        text(f"ALTER TABLE {table} ADD COLUMN {column} DATETIME")
+                    )
+
+
 def init_db(engine: Engine) -> None:
-    """Create all tables if they do not exist yet."""
+    """Create all tables if missing and migrate older databases in place."""
     Base.metadata.create_all(engine)
+    _migrate_added_columns(engine)
 
 
 def get_session_factory(engine: Engine) -> sessionmaker:
