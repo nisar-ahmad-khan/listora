@@ -27,9 +27,20 @@ mark it done.
 
 ## Functionalities
 - **Dashboard** — live counts of products, vehicles, groups, and pending
-  checklist items, plus recent activity.
+  checklist items, recent activity, and renewals due.
 - **Products** — add, edit, delete, search, and filter items and vehicles
   (status: draft / ready / published / archived), with group tagging.
+  Published listings show their published/renewed dates and a Renew button.
+- **Templates** — reusable title/description templates with placeholders
+  (`{title}`, `{brand}`, `{price}`, `{year}`, `{make}`, `{model}`, …).
+  Three starter templates are seeded on first run; apply one from the
+  Products add/edit form or preview it against a listing on the Templates
+  page.
+- **Renewal tracking** — marking a Publishing Queue item done records the
+  listing as published. The Dashboard's Renewals due panel lists published
+  listings not renewed within the configured window (Settings → Renewal
+  reminder after (days), default 7); renew them yourself on Facebook, then
+  mark them renewed here.
 - **Bulk Import** — import the bundled `csvs/items.csv` / `csvs/vehicles.csv`
   or your own CSV in the same format. Invalid rows are skipped and reported;
   groups in the `Groups` column are created and linked automatically.
@@ -52,7 +63,8 @@ mark it done.
   account a listing belongs to. No passwords or sessions are stored or
   checked.
 - **Groups** — manage group names and see how many listings use each.
-- **Settings** — currency symbol, and the data directory / database path.
+- **Settings** — currency symbol, renewal reminder window, and the
+  data directory / database path.
 
 Not implemented: posting or any other Facebook automation, XLSX import,
 image previews/thumbnails, and Windows installer packaging.
