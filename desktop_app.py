@@ -16,7 +16,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from marketplace_manager import services
+from marketplace_manager import catalogue, services
 from marketplace_manager.database import (
     database_path,
     get_engine,
@@ -48,6 +48,7 @@ NAVIGATION = (
     "Dashboard",
     "Products",
     "Bulk Import",
+    "Catalogue Export",
     "Image Library",
     "Publishing Queue",
     "Publishing History",
@@ -88,6 +89,7 @@ class MarketplaceListingManager(ctk.CTk):
         self.products_status = "All"
         self.import_kind = "Items"
         self.import_result = ""
+        self.catalogue_result = ""
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -219,6 +221,7 @@ class MarketplaceListingManager(ctk.CTk):
             "Dashboard": self._render_dashboard,
             "Products": self._render_products,
             "Bulk Import": self._render_import,
+            "Catalogue Export": self._render_catalogue,
             "Image Library": self._render_images,
             "Publishing Queue": self._render_queue,
             "Publishing History": self._render_history,
@@ -1006,6 +1009,189 @@ class MarketplaceListingManager(ctk.CTk):
             return
         self.import_result = result
         self.show_page("Bulk Import")
+
+    # ------------------------------------------------------------------
+    # Catalogue export (Facebook Shops / Commerce Manager feed)
+    # ------------------------------------------------------------------
+
+    def _render_catalogue(self) -> None:
+        page = self._scroll_page(
+            "Catalogue Export",
+            "Catalogue Export",
+            "Generate a product or vehicle feed CSV for Facebook Shops / "
+            "Meta Commerce Manager — the official channel. Listora only "
+            "creates the file; you upload it yourself in Commerce Manager.",
+        )
+
+        with self._session() as session:
+            currency_code = services.get_setting(session, "currency_code", "PKR")
+            link_base = services.get_setting(session, "catalogue_link_base")
+            image_base = services.get_setting(session, "catalogue_image_base")
+
+        card = self._card(page, 1)
+        ctk.CTkLabel(
+            card, text="Feed settings", font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).pack(fill="x", padx=18, pady=(16, 4))
+        ctk.CTkLabel(
+            card,
+            text="Meta requires a product link and a publicly reachable image "
+                 "URL for every catalogue row. These settings provide both.",
+            font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+            wraplength=850, justify=tk.LEFT,
+        ).pack(fill="x", padx=18, pady=(0, 6))
+
+        def settings_entry(label: str, hint: str, value: str, width: int | None = None):
+            ctk.CTkLabel(
+                card, text=label, font=ctk.CTkFont(size=13, weight="bold"),
+                text_color=COLORS["text"], anchor="w",
+            ).pack(fill="x", padx=18, pady=(10, 2))
+            ctk.CTkLabel(
+                card, text=hint, font=ctk.CTkFont(size=12),
+                text_color=COLORS["muted"], anchor="w",
+                wraplength=850, justify=tk.LEFT,
+            ).pack(fill="x", padx=18, pady=(0, 6))
+            entry = ctk.CTkEntry(
+                card, height=40, width=width or 200, fg_color=COLORS["white"],
+                border_color=COLORS["border"], text_color=COLORS["text"],
+            )
+            entry.insert(0, value)
+            if width:
+                entry.pack(anchor="w", padx=18, pady=(0, 4))
+            else:
+                entry.pack(fill="x", padx=18, pady=(0, 4))
+            return entry
+
+        currency_entry = settings_entry(
+            "Currency code",
+            "ISO currency code used in feed prices, for example PKR, USD, or GBP.",
+            currency_code, width=160,
+        )
+        link_entry = settings_entry(
+            "Product link base URL",
+            "Required. Each item's link becomes <base>/LISTORA-P<id> "
+            "(vehicles: <base>/LISTORA-V<id>). Use the base URL of your "
+            "shop or website product pages.",
+            link_base,
+        )
+        image_entry = settings_entry(
+            "Image base URL (optional)",
+            "If your photos are hosted online, each image URL becomes "
+            "<base>/<file name>. Leave empty if assigned images already "
+            "have http(s) paths. Local photo files cannot be used by Meta "
+            "until they are hosted at a public URL.",
+            image_base,
+        )
+        self._primary_button(
+            card, "Save settings",
+            lambda: self._save_catalogue_settings(
+                currency_entry, link_entry, image_entry
+            ),
+            width=160,
+        ).pack(anchor="w", padx=18, pady=(12, 16))
+
+        card = self._card(page, 2)
+        ctk.CTkLabel(
+            card, text="Export feed CSV", font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).pack(fill="x", padx=18, pady=(16, 4))
+        ctk.CTkLabel(
+            card,
+            text="Exports every non-archived listing. Rows missing a price "
+                 "or an image URL are skipped and reported below. Save the "
+                 "settings above first — the export uses the saved values.",
+            font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+            wraplength=850, justify=tk.LEFT,
+        ).pack(fill="x", padx=18, pady=(0, 12))
+        buttons = ctk.CTkFrame(card, fg_color="transparent")
+        buttons.pack(fill="x", padx=18, pady=(0, 16))
+        self._primary_button(
+            buttons, "Export items catalogue CSV",
+            lambda: self._run_catalogue_export("Items"), width=260,
+        ).pack(side="left", padx=(0, 10))
+        self._primary_button(
+            buttons, "Export vehicles catalogue CSV",
+            lambda: self._run_catalogue_export("Vehicles"), width=280,
+        ).pack(side="left")
+
+        row = 3
+        if self.catalogue_result:
+            self._section_title(page, row, "Last export result")
+            row += 1
+            card = self._card(page, row)
+            row += 1
+            ctk.CTkLabel(
+                card, text=self.catalogue_result, font=ctk.CTkFont(size=12),
+                text_color=COLORS["text"], anchor="w", justify=tk.LEFT,
+                wraplength=900,
+            ).pack(fill="x", padx=18, pady=14)
+
+        card = self._card(page, row)
+        ctk.CTkLabel(
+            card, text="How to upload", font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).pack(fill="x", padx=18, pady=(16, 4))
+        ctk.CTkLabel(
+            card,
+            text="1. Open Meta Commerce Manager and select your catalogue.\n"
+                 "2. Go to Data sources -> Add items, and choose the CSV "
+                 "file you exported here.\n"
+                 "3. Review any warnings Meta reports, then publish.\n\n"
+                 "Note: every image_link in the feed must be a publicly "
+                 "reachable URL. Photos that only exist on this computer "
+                 "need hosting first — upload them somewhere public, set "
+                 "the image base URL above to that location, and export "
+                 "again.",
+            font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+            wraplength=850, justify=tk.LEFT,
+        ).pack(fill="x", padx=18, pady=(0, 16))
+
+    def _save_catalogue_settings(self, currency_entry, link_entry, image_entry) -> None:
+        currency_code = currency_entry.get().strip().upper() or "PKR"
+        try:
+            with self._session() as session:
+                services.set_setting(session, "currency_code", currency_code)
+                services.set_setting(
+                    session, "catalogue_link_base", link_entry.get().strip()
+                )
+                services.set_setting(
+                    session, "catalogue_image_base", image_entry.get().strip()
+                )
+        except Exception as error:
+            self._show_error(error)
+            return
+        messagebox.showinfo("Listora", "Catalogue settings saved.", parent=self)
+        self.show_page("Catalogue Export")
+
+    def _run_catalogue_export(self, kind: str) -> None:
+        default_name = (
+            "listora-items-catalogue.csv" if kind == "Items"
+            else "listora-vehicles-catalogue.csv"
+        )
+        path = filedialog.asksaveasfilename(
+            parent=self, title=f"Save {kind.lower()} catalogue CSV",
+            initialfile=default_name, defaultextension=".csv",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with self._session() as session:
+                if kind == "Items":
+                    summary = catalogue.export_items_catalogue(session, path)
+                else:
+                    summary = catalogue.export_vehicles_catalogue(session, path)
+        except Exception as error:
+            self._show_error(error)
+            return
+        result = (
+            f"{Path(summary['path']).name}: exported {summary['exported']} "
+            f"row(s); {summary['skipped']} skipped."
+        )
+        if summary["errors"]:
+            result += "\n\nSkipped listings:\n" + "\n".join(summary["errors"])
+        self.catalogue_result = result
+        self.show_page("Catalogue Export")
 
     # ------------------------------------------------------------------
     # Image library
