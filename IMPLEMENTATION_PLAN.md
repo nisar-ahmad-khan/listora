@@ -15,7 +15,7 @@ as such in the application.
 | 5 | CSV/XLSX import, mapping, validation, and results | CSV import implemented (legacy schemas, validation, per-row errors, batch history); XLSX and column mapping pending |
 | 6 | Publishing queue and job lifecycle | Implemented as a manual checklist only (add / mark done / cancel); no posting automation |
 | 7 | Account/session and supported group workflows | Account labels and group management implemented; no login, session, or group-posting workflows |
-| 8 | History, settings, and diagnostics | Activity history and settings implemented; diagnostics/backup/restore pending |
+| 8 | History, settings, and diagnostics | Activity history, settings, and Commerce Manager catalogue feed export implemented; diagnostics/backup/restore pending |
 | 9 | Tests, performance, and security review | Backend test suite added; full review pending |
 | 10 | Windows packaging and distribution documentation | Pending |
 
@@ -108,9 +108,14 @@ login or group-posting workflow is implemented.
 Implement persistent activity, local diagnostics with sensitive data redaction,
 settings, backup/restore, and export.
 
-**Current delivery:** a persistent activity log (Publishing History page) and
-settings (currency symbol; data directory/database path display). Diagnostics,
-backup/restore, and export are pending.
+**Current delivery:** a persistent activity log (Publishing History page),
+settings (currency symbol; data directory/database path display), and a
+Facebook Shops / Meta Commerce Manager catalogue feed export
+(`marketplace_manager/catalogue.py`, Catalogue Export page): items and
+vehicles feed CSVs generated locally for the user to upload themselves
+through Commerce Manager. Rows missing a price or a publicly reachable
+image URL are skipped and reported; archived listings are excluded.
+Diagnostics and backup/restore are pending.
 
 ## Phase 9 — Verification and security
 
@@ -121,7 +126,9 @@ file access, logging, database restore, and UI thread safety.
 **Current delivery:** `tests/test_backend.py` covers product/vehicle CRUD and
 validation, groups, CSV import (including skipped invalid rows), image
 registration, queue lifecycle, settings, account labels, dashboard stats, and
-activity logging against a temporary database. The legacy dashboard-data
+activity logging against a temporary database; `tests/test_catalogue.py`
+covers the Commerce Manager feed export (row format, condition mapping,
+skipped rows, image URL resolution). The legacy dashboard-data
 tests still pass. A full security review is pending.
 
 ## Phase 10 — Windows distribution
@@ -132,8 +139,10 @@ and installation/build/security documentation. Verify a clean Windows build.
 ## Current limitations
 
 The desktop app does not post to Facebook or automate a browser in any way;
-publishing is a manual checklist. XLSX import, column mapping, image
-previews/ordering, schema migrations, diagnostics, backup/restore, export,
+publishing is a manual checklist, and the catalogue export only generates a
+feed file for the user to upload through Meta Commerce Manager. XLSX import,
+column mapping, image
+previews/ordering, schema migrations, diagnostics, backup/restore,
 and Windows packaging are not implemented. The existing `main.py` automation
 remains separate and can still affect live accounts if explicitly run; the
 desktop UI must not invoke it.
