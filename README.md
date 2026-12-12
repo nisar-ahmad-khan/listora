@@ -1,8 +1,14 @@
-# Marketplace Listing Manager
+# Marketplace Listing Manager (Listora)
 
-Marketplace Listing Manager is being developed as a Windows desktop application for organizing Marketplace listing data.
+Marketplace Listing Manager is a Windows desktop application for organising
+Marketplace listing data locally. The CustomTkinter frontend is connected to
+a local SQLite backend (SQLAlchemy); all data stays on your computer in a
+per-user data directory.
 
-The current desktop app is an initial dashboard that reads listing counts from the legacy CSV files. Product editing, imports, image management, account management, and publishing are not implemented yet.
+The app helps you prepare and track listings — it does **not** post to
+Facebook, automate a browser, or store Facebook passwords or sessions. The
+publishing queue is a manual checklist: you post each listing yourself, then
+mark it done.
 
 > **Legacy automation warning:** `main.py` is the old Selenium script. Running it can delete and recreate Marketplace listings and post to groups. The desktop app does not invoke it. Do not run `main.py` unless you understand and explicitly intend those live actions.
 
@@ -11,17 +17,37 @@ The current desktop app is an initial dashboard that reads listing counts from t
 - [Functionalities](#functionalities)
 - [Installation](#installation)
 - [How to Use](#how-to-use)
+- [Data storage](#data-storage)
 
 ## Technologies Used
 - Python
-- CustomTkinter
-- Selenium
-- Python standard library
+- CustomTkinter (desktop UI)
+- SQLite + SQLAlchemy 2.0 (local backend)
+- Selenium (legacy `main.py` only — not used by the desktop app)
 
 ## Functionalities
-- Read item and vehicle row counts from the existing CSV files.
-- View the initial desktop navigation and dashboard.
-- Other screens are placeholders while their implementation phases are pending.
+- **Dashboard** — live counts of products, vehicles, groups, and pending
+  checklist items, plus recent activity.
+- **Products** — add, edit, delete, search, and filter items and vehicles
+  (status: draft / ready / published / archived), with group tagging.
+- **Bulk Import** — import the bundled `csvs/items.csv` / `csvs/vehicles.csv`
+  or your own CSV in the same format. Invalid rows are skipped and reported;
+  groups in the `Groups` column are created and linked automatically.
+- **Image Library** — register photo files, see whether each file still
+  exists, and assign images to products or vehicles. Originals are never
+  copied or deleted.
+- **Publishing Queue** — a manual checklist of listings to post. Add a
+  product or vehicle, post it yourself on Facebook, then mark it done.
+- **Publishing History** — local activity log of imports, edits, and
+  checklist changes.
+- **Facebook Accounts** — account *labels* only, to remind yourself which
+  account a listing belongs to. No passwords or sessions are stored or
+  checked.
+- **Groups** — manage group names and see how many listings use each.
+- **Settings** — currency symbol, and the data directory / database path.
+
+Not implemented: posting or any other Facebook automation, XLSX import,
+image previews/thumbnails, and Windows installer packaging.
 
 ## Installation
 1. Install Python 3.11+ and [pip](https://pip.pypa.io/en/stable/installation/).
@@ -33,14 +59,17 @@ The current desktop app is an initial dashboard that reads listing counts from t
 
 ## How to Use
 1. Open the project folder in a terminal.
-2. Launch the desktop dashboard:
+2. Launch the desktop app:
     ```
     py desktop_app.py
     ```
-3. The dashboard reads `csvs/items.csv` and `csvs/vehicles.csv` to show the current row counts and unique group references.
+3. Add products/vehicles manually, or import your existing CSV files from
+   **Bulk Import**. Organise photos and groups, then use the **Publishing
+   Queue** as your posting checklist.
 
 ### Legacy CSV fields
-The existing CSV files remain as examples and inputs for planned import support. You can edit them with programs such as Microsoft Excel or LibreOffice Calc.
+The CSV files in `csvs/` are examples and import inputs. You can edit them
+with programs such as Microsoft Excel or LibreOffice Calc.
 CSV notes:
 	- `Photos Folder` column you will have to define only the folder path for the photos like this:
 	    - Windows `C:\Pictures`
@@ -48,3 +77,10 @@ CSV notes:
 	- `Photos Names` column should only have the names of photos separated with this symbol `;` like this `Photo 1.JPG; Photo 2.png; Photo3.jpg`
 	- Marketplace fields that you have to select an option like `Category`, `Condition`, `Vehicle Type`, `Fuel Type`. You have to type the exact name of the option that you want to choose.
 	- `Groups` column can have multiple groups and you will have to type their exact name and separate them by this symbol `;`. Example - `Group name 1; Group name 2; Group name`
+
+## Data storage
+The SQLite database (`listora.db`) is created in a per-user data directory:
+`%LOCALAPPDATA%\Listora` on Windows, `~/.listora` elsewhere. Set the
+`LISTORA_DATA_DIR` environment variable to use a different location. The
+exact paths are shown on the app's Settings page. Back up your data by
+copying `listora.db` while the app is closed.
