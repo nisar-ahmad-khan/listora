@@ -11,6 +11,8 @@ Facebook or automates a browser. Account entries are labels only.
 from __future__ import annotations
 
 import csv
+import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -26,11 +28,14 @@ from .database import (
     Product,
     QueueJob,
     Setting,
+    Template,
     Vehicle,
     _now,
 )
 
 STATUSES = ("draft", "ready", "published", "archived")
+TEMPLATE_KINDS = ("items", "vehicles", "both")
+DEFAULT_RENEWAL_DAYS = 7
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
 
 ITEM_HEADERS = (
@@ -692,7 +697,14 @@ def _finish_job(session: Session, job_id: int, status: str, action: str) -> Queu
 
 
 def complete_job(session: Session, job_id: int) -> QueueJob:
-    return _finish_job(session, job_id, "completed", "queue_completed")
+    job = _finish_job(session, job_id, "completed", "queue_completed")
+    # Marking a checklist item done means the user posted it themselves, so
+    # record the listing as published for renewal tracking.
+    if job.product_id is not None or job.vehicle_id is not None:
+        mark_published(
+            session, product_id=job.product_id, vehicle_id=job.vehicle_id
+        )
+    return job
 
 
 def cancel_job(session: Session, job_id: int) -> QueueJob:
@@ -760,6 +772,374 @@ def set_setting(session: Session, key: str, value: str) -> Setting:
     return setting
 
 
+
+# --------------------------------------------------------------------------
+# Listing templates
+# --------------------------------------------------------------------------
+
+def _validate_template_kind(value: Any) -> str:
+    kind = _text(value).lower() or "both"
+    if kind not in TEMPLATE_KINDS:
+        raise ValueError(
+            f"Template kind must be one of: {', '.join(TEMPLATE_KINDS)} (got {value!r})."
+        )
+    return kind
+
+
+def _template_values(name, kind, title_template, description_template, data):
+    values = dict(data or {})
+    if name is not None:
+        values["name"] = name
+    if kind is not None:
+        values["kind"] = kind
+    if title_template is not None:
+        values["title_template"] = title_template
+    if description_template is not None:
+        values["description_template"] = description_template
+    return values
+
+
+def _check_template_name(session: Session, name: str, exclude_id: int | None = None) -> str:
+    cleaned = _text(name)
+    if not cleaned:
+        raise ValueError("Template name is required.")
+    existing = session.scalar(
+        select(Template).where(func.lower(Template.name) == cleaned.lower())
+    )
+    if existing is not None and existing.id != exclude_id:
+        raise ValueError(f"A template named {existing.name!r} already exists.")
+    return cleaned
+
+
+def create_template(
+    session: Session,
+    name: str | dict | None = None,
+    kind: str | None = None,
+    title_template: str | None = None,
+    description_template: str | None = None,
+    data: dict | None = None,
+) -> Template:
+    if isinstance(name, dict):
+        data = name
+        name = None
+    values = _template_values(name, kind, title_template, description_template, data)
+    template = Template(
+        name=_check_template_name(session, values.get("name")),
+        kind=_validate_template_kind(values.get("kind")),
+        title_template=str(values.get("title_template") or ""),
+        description_template=str(values.get("description_template") or ""),
+    )
+    session.add(template)
+    session.flush()
+    log_activity(session, "template_created", f"Template '{template.name}' created.")
+    return template
+
+
+def get_template(session: Session, template_id: int) -> Template | None:
+    return session.get(Template, template_id)
+
+
+def list_templates(session: Session, kind: str | None = None) -> list[Template]:
+    """Templates usable for ``kind`` ("items"/"vehicles" include "both")."""
+    statement = select(Template)
+    if kind:
+        wanted = _validate_template_kind(kind)
+        statement = statement.where(Template.kind.in_((wanted, "both")))
+    statement = statement.order_by(func.lower(Template.name), Template.id)
+    return list(session.scalars(statement))
+
+
+def update_template(
+    session: Session,
+    template_id: int,
+    data: dict | None = None,
+    *,
+    name: str | None = None,
+    kind: str | None = None,
+    title_template: str | None = None,
+    description_template: str | None = None,
+) -> Template:
+    template = session.get(Template, template_id)
+    if template is None:
+        raise ValueError(f"Template {template_id} does not exist.")
+    values = _template_values(name, kind, title_template, description_template, data)
+    if "name" in values:
+        template.name = _check_template_name(session, values["name"], exclude_id=template.id)
+    if "kind" in values:
+        template.kind = _validate_template_kind(values["kind"])
+    if "title_template" in values:
+        template.title_template = str(values["title_template"] or "")
+    if "description_template" in values:
+        template.description_template = str(values["description_template"] or "")
+    session.flush()
+    log_activity(session, "template_updated", f"Template '{template.name}' updated.")
+    return template
+
+
+def delete_template(session: Session, template_id: int) -> None:
+    template = session.get(Template, template_id)
+    if template is None:
+        raise ValueError(f"Template {template_id} does not exist.")
+    name = template.name
+    session.delete(template)
+    session.flush()
+    log_activity(session, "template_deleted", f"Template '{name}' deleted.")
+
+
+def _listing_field(listing: Any, field: str) -> Any:
+    if isinstance(listing, dict):
+        return listing.get(field)
+    return getattr(listing, field, None)
+
+
+def _format_template_price(value: Any) -> str:
+    if value is None or value == "":
+        return ""
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if price.is_integer():
+        return str(int(price))
+    return f"{price:.2f}".rstrip("0").rstrip(".")
+
+
+def _render_text(template_text: str, values: dict[str, str]) -> str:
+    def substitute(match: re.Match) -> str:
+        key = match.group(1)
+        # Unknown placeholders are left exactly as written.
+        return values[key] if key in values else match.group(0)
+
+    rendered = re.sub(r"\{([a-z_]+)\}", substitute, template_text or "")
+    lines = []
+    for line in rendered.splitlines():
+        line = re.sub(r"[ \t]{2,}", " ", line)
+        line = re.sub(r" +([,.;:!?])", r"\1", line)
+        lines.append(line.strip())
+    return "\n".join(lines).strip()
+
+
+def render_template(template: Template, listing: Any) -> tuple[str, str]:
+    """Render (title, description) for a product or vehicle.
+
+    Missing values become empty strings; unknown placeholders stay as-is.
+    """
+    is_vehicle = isinstance(listing, Vehicle) or (
+        _listing_field(listing, "make") is not None
+        or _listing_field(listing, "model") is not None
+    )
+    if is_vehicle:
+        year = _listing_field(listing, "year")
+        make = _text(_listing_field(listing, "make"))
+        model = _text(_listing_field(listing, "model"))
+        title = " ".join(
+            part for part in (str(year) if year else "", make, model) if part
+        ).strip()
+        mileage = _listing_field(listing, "mileage")
+        values = {
+            "title": title,
+            "year": str(year) if year else "",
+            "make": make,
+            "model": model,
+            "mileage": "" if mileage is None else str(mileage),
+            "fuel_type": _text(_listing_field(listing, "fuel_type")),
+            "vehicle_type": _text(_listing_field(listing, "vehicle_type")),
+            "price": _format_template_price(_listing_field(listing, "price")),
+            "location": _text(_listing_field(listing, "location")),
+        }
+    else:
+        values = {
+            "title": _text(_listing_field(listing, "title")),
+            "brand": _text(_listing_field(listing, "brand")),
+            "category": _text(_listing_field(listing, "category")),
+            "condition": _text(_listing_field(listing, "condition")),
+            "price": _format_template_price(_listing_field(listing, "price")),
+            "location": _text(_listing_field(listing, "location")),
+        }
+    return (
+        _render_text(template.title_template, values),
+        _render_text(template.description_template, values),
+    )
+
+
+def apply_template(
+    session: Session,
+    template_id: int,
+    product_id: int | None = None,
+    vehicle_id: int | None = None,
+) -> tuple[str, str]:
+    """Render a template onto a listing and save it.
+
+    Products get the rendered title and description; vehicles have no title
+    column, so only the description is saved and the rendered title is
+    returned for display.
+    """
+    if (product_id is None) == (vehicle_id is None):
+        raise ValueError("Choose exactly one product or vehicle to apply the template to.")
+    template = session.get(Template, template_id)
+    if template is None:
+        raise ValueError(f"Template {template_id} does not exist.")
+    if product_id is not None:
+        listing = session.get(Product, product_id)
+        if listing is None:
+            raise ValueError(f"Product {product_id} does not exist.")
+        title, description = render_template(template, listing)
+        if title:
+            listing.title = title
+        listing.description = description
+        label = listing.title
+    else:
+        listing = session.get(Vehicle, vehicle_id)
+        if listing is None:
+            raise ValueError(f"Vehicle {vehicle_id} does not exist.")
+        title, description = render_template(template, listing)
+        listing.description = description
+        label = listing.display_title
+    session.flush()
+    log_activity(
+        session, "template_applied",
+        f"Template '{template.name}' applied to '{label}'.",
+    )
+    return title, description
+
+
+_DEFAULT_TEMPLATES = (
+    {
+        "name": "Standard item",
+        "kind": "items",
+        "title_template": "{brand} {title} - {condition}",
+        "description_template": (
+            "{title} for sale in {location}.\n"
+            "Condition: {condition}. Category: {category}.\n"
+            "Price: {price}. Message me if you are interested."
+        ),
+    },
+    {
+        "name": "Vehicle standard",
+        "kind": "vehicles",
+        "title_template": "{year} {make} {model}",
+        "description_template": (
+            "{title} for sale in {location}.\n"
+            "Mileage: {mileage}. Fuel: {fuel_type}.\n"
+            "Price: {price}. Message me to arrange a viewing."
+        ),
+    },
+    {
+        "name": "Simple description",
+        "kind": "both",
+        "title_template": "{title}",
+        "description_template": (
+            "{title} available in {location} for {price}. "
+            "Message me for more details."
+        ),
+    },
+)
+
+
+def ensure_default_templates(session: Session) -> list[Template]:
+    """Seed starter templates once; safe to call on every startup."""
+    existing = list_templates(session)
+    if existing:
+        return existing
+    created = [create_template(session, data=dict(values)) for values in _DEFAULT_TEMPLATES]
+    return created
+
+
+# --------------------------------------------------------------------------
+# Renewal tracking
+# --------------------------------------------------------------------------
+
+def _normalise_when(when: datetime | None) -> datetime:
+    moment = when or _now()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return moment
+
+
+def _resolve_listing(session: Session, product_id, vehicle_id):
+    if (product_id is None) == (vehicle_id is None):
+        raise ValueError("Choose exactly one product or vehicle.")
+    if product_id is not None:
+        listing = session.get(Product, product_id)
+        if listing is None:
+            raise ValueError(f"Product {product_id} does not exist.")
+        return listing, listing.title
+    listing = session.get(Vehicle, vehicle_id)
+    if listing is None:
+        raise ValueError(f"Vehicle {vehicle_id} does not exist.")
+    return listing, listing.display_title
+
+
+def mark_published(
+    session: Session,
+    product_id: int | None = None,
+    vehicle_id: int | None = None,
+    when: datetime | None = None,
+):
+    listing, label = _resolve_listing(session, product_id, vehicle_id)
+    listing.status = "published"
+    listing.published_at = _normalise_when(when)
+    session.flush()
+    log_activity(session, "listing_published", f"'{label}' marked as published.")
+    return listing
+
+
+def mark_renewed(
+    session: Session,
+    product_id: int | None = None,
+    vehicle_id: int | None = None,
+    when: datetime | None = None,
+):
+    listing, label = _resolve_listing(session, product_id, vehicle_id)
+    listing.last_renewed_at = _normalise_when(when)
+    session.flush()
+    log_activity(session, "listing_renewed", f"'{label}' marked as renewed.")
+    return listing
+
+
+def renewal_days(session: Session) -> int:
+    raw = get_setting(session, "renewal_days", str(DEFAULT_RENEWAL_DAYS))
+    return validate_renewal_days(raw)
+
+
+def validate_renewal_days(value: Any) -> int:
+    days = _parse_int(value, "Renewal days", required=True)
+    if days is None or days <= 0:
+        raise ValueError("Renewal days must be a positive whole number.")
+    return days
+
+
+def stale_listings(
+    session: Session, days: int | None = None
+) -> dict[str, list]:
+    """Published listings due for renewal, oldest first.
+
+    A listing is stale when the later of published/renewed is at least
+    ``days`` old (default: the ``renewal_days`` setting, else 7). Published
+    listings with no recorded date count as stale (unknown age).
+    """
+    threshold = renewal_days(session) if days is None else validate_renewal_days(days)
+    cutoff = _now() - timedelta(days=threshold)
+
+    def collect(model) -> list:
+        listings = list(
+            session.scalars(select(model).where(model.status == "published"))
+        )
+        stale = []
+        for listing in listings:
+            dates = [d for d in (listing.published_at, listing.last_renewed_at) if d]
+            last = max(dates) if dates else None
+            if last is None or last <= cutoff:
+                listing.renewal_age_days = (  # type: ignore[attr-defined]
+                    None if last is None else (_now() - last).days
+                )
+                stale.append((last or datetime.min, listing))
+        stale.sort(key=lambda pair: pair[0])
+        return [listing for _last, listing in stale]
+
+    return {"products": collect(Product), "vehicles": collect(Vehicle)}
+
+
 # --------------------------------------------------------------------------
 # Dashboard
 # --------------------------------------------------------------------------
@@ -777,5 +1157,6 @@ def dashboard_stats(session: Session) -> dict[str, Any]:
         "groups": count(Group),
         "images": count(Image),
         "queue_pending": count(QueueJob, QueueJob.status == "pending"),
+        "renewals_due": sum(len(v) for v in stale_listings(session).values()),
         "recent_activity": list_activity(session, limit=8),
     }
