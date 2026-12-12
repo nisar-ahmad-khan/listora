@@ -2,10 +2,9 @@ import os
 import pickle
 import time
 import random
-from webdriver_manager.chrome import ChromeDriverManager
 from selenium import webdriver
-from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
@@ -25,30 +24,17 @@ class Scraper:
 
 		self.setup_driver_options()
 		self.setup_driver()
-	# Add these options in order to make chrome driver appear as a human instead of detecting it as a bot
-	# Also change the 'cdc_' string in the chromedriver.exe with Notepad++ for example with 'abc_' to prevent detecting it as a bot
+	# Configure Chrome for the automation session
 	def setup_driver_options(self):
 		self.driver_options = Options()
+		self.driver_options.add_experimental_option(
+			'prefs',
+			{'profile.default_content_setting_values.notifications': 2}
+		)
 
-		arguments = [
-			'--disable-blink-features=AutomationControlled'
-		]
-
-		experimental_options = {
-			'excludeSwitches': ['enable-automation', 'enable-logging'],
-			'prefs': {'profile.default_content_setting_values.notifications': 2}
-		}
-
-		for argument in arguments:
-			self.driver_options.add_argument(argument)
-
-		for key, value in experimental_options.items():
-			self.driver_options.add_experimental_option(key, value)
-
-	# Setup chrome driver with predefined options
+	# Setup Chrome driver with predefined options
 	def setup_driver(self):
-		chrome_driver = Service(ChromeDriverManager().install())
-		self.driver = webdriver.Chrome(service=chrome_driver, options = self.driver_options)
+		self.driver = webdriver.Chrome(service=Service(), options=self.driver_options)
 		self.driver.get(self.url)
 		self.driver.maximize_window()
 
