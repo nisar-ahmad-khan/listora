@@ -67,7 +67,8 @@ mark it done.
   data directory / database path.
 
 Not implemented: posting or any other Facebook automation, XLSX import,
-image previews/thumbnails, and Windows installer packaging.
+image previews/thumbnails, and a Windows installer (a packaged .exe build
+is available — see below).
 
 ## Installation
 1. Install Python 3.11+ and [pip](https://pip.pypa.io/en/stable/installation/).
@@ -104,3 +105,31 @@ The SQLite database (`listora.db`) is created in a per-user data directory:
 `LISTORA_DATA_DIR` environment variable to use a different location. The
 exact paths are shown on the app's Settings page. Back up your data by
 copying `listora.db` while the app is closed.
+
+## Build the Windows app (.exe)
+
+PyInstaller cannot cross-compile, so the Windows executable is built on
+Windows; the same spec is verified on Linux.
+
+1. Install Python 3.11+ from [python.org](https://www.python.org/downloads/)
+   and tick **"Add python.exe to PATH"** during installation.
+2. Double-click **`build_windows.bat`** in the project folder. It creates a
+   build environment (`.venv-build`), installs the dependencies, and runs
+   PyInstaller with `listora.spec`. (Selenium is deliberately not installed:
+   the packaged app must not contain the legacy automation script.)
+3. The result is **`dist\Listora\Listora.exe`**. To share the app, zip the
+   whole `dist\Listora` folder — the executable needs the `_internal`
+   folder next to it; it is not a single-file program.
+4. Your data lives in `%LOCALAPPDATA%\Listora`, outside the app folder, so
+   replacing `dist\Listora` with a newer build keeps your database.
+
+Notes:
+
+- The build is unsigned, so Windows SmartScreen may show an "unknown
+  publisher" warning on first run (**More info → Run anyway**). Code
+  signing requires a paid certificate.
+- There is no custom icon yet. To add one, save a multi-size `.ico` as
+  `assets\listora.ico` and set the `icon=` line in `listora.spec` (the
+  exact line is marked with a comment), then rebuild.
+- On Linux, `./build_linux.sh` performs the equivalent build and produces
+  `dist/Listora/Listora`.
