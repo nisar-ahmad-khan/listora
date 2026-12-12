@@ -2,3 +2,7 @@ __pycache__/
 cookies/
 .DS_Store
 csvs
+# PyInstaller build output
+build/
+dist/
+.venv-build/
