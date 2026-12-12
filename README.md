@@ -33,6 +33,14 @@ mark it done.
 - **Bulk Import** — import the bundled `csvs/items.csv` / `csvs/vehicles.csv`
   or your own CSV in the same format. Invalid rows are skipped and reported;
   groups in the `Groups` column are created and linked automatically.
+- **Catalogue Export** — generate a Facebook Shops / Meta Commerce Manager
+  feed CSV (items or vehicles) from your listings, to upload yourself via
+  Commerce Manager → Catalogue → Data sources → Add items. This is Meta's
+  official channel; Listora only creates the file. Meta requires a product
+  link and a publicly reachable image URL per row, so set the product link
+  base URL (and, if your photos are hosted online, the image base URL) on
+  the Catalogue Export page first. Rows missing a price or an image URL are
+  skipped and reported.
 - **Image Library** — register photo files, see whether each file still
   exists, and assign images to products or vehicles. Originals are never
   copied or deleted.
