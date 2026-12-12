@@ -1,2 +1,5 @@
 customtkinter
+sqlalchemy>=2.0
+# Legacy only: selenium is used solely by the old main.py script.
+# The desktop app (desktop_app.py) does not import or invoke it.
 selenium
