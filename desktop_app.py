@@ -47,6 +47,7 @@ COLORS = {
 NAVIGATION = (
     "Dashboard",
     "Products",
+    "Templates",
     "Bulk Import",
     "Catalogue Export",
     "Image Library",
@@ -81,6 +82,11 @@ class MarketplaceListingManager(ctk.CTk):
         self.engine = get_engine(self.data_dir)
         init_db(self.engine)
         self.session_factory = get_session_factory(self.engine)
+        try:
+            with self._session() as session:
+                services.ensure_default_templates(session)
+        except Exception:
+            pass  # seeding must never stop the app opening
         self.currency_symbol = self._load_currency_symbol()
 
         # Page state kept across re-renders.
@@ -90,6 +96,7 @@ class MarketplaceListingManager(ctk.CTk):
         self.import_kind = "Items"
         self.import_result = ""
         self.catalogue_result = ""
+        self.template_preview = ""
 
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -220,6 +227,7 @@ class MarketplaceListingManager(ctk.CTk):
         renderers = {
             "Dashboard": self._render_dashboard,
             "Products": self._render_products,
+            "Templates": self._render_templates,
             "Bulk Import": self._render_import,
             "Catalogue Export": self._render_catalogue,
             "Image Library": self._render_images,
@@ -424,6 +432,15 @@ class MarketplaceListingManager(ctk.CTk):
                 (entry.action, entry.detail, entry.created_at)
                 for entry in stats["recent_activity"]
             ]
+            stale = services.stale_listings(session)
+            renewals = [
+                ("Items", item.id, item.title, item.renewal_age_days)
+                for item in stale["products"]
+            ] + [
+                ("Vehicles", item.id, item.display_title, item.renewal_age_days)
+                for item in stale["vehicles"]
+            ]
+            renewal_days = services.renewal_days(session)
 
         metrics = (
             ("PRODUCTS", str(stats["products"]), "Items in your library", COLORS["teal"]),
@@ -461,6 +478,8 @@ class MarketplaceListingManager(ctk.CTk):
                    "the app does not post to Facebook.",
         )
 
+        self._renewals_panel(page, renewals, renewal_days)
+
         security = ctk.CTkFrame(
             page,
             fg_color="#FFF8EB",
@@ -468,7 +487,7 @@ class MarketplaceListingManager(ctk.CTk):
             border_width=1,
             corner_radius=12,
         )
-        security.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(16, 0))
+        security.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(16, 0))
         security.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(
             security,
@@ -489,7 +508,7 @@ class MarketplaceListingManager(ctk.CTk):
         ).grid(row=1, column=0, sticky="w", padx=18, pady=(0, 14))
 
         actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(24, 4))
+        actions.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(24, 4))
         for column, (label, destination) in enumerate(
             (
                 ("Products", "Products"),
@@ -563,6 +582,67 @@ class MarketplaceListingManager(ctk.CTk):
                 text_color=COLORS["muted"], anchor="w", justify=tk.LEFT, wraplength=440,
             ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
 
+
+    def _renewals_panel(self, page, renewals, renewal_days: int) -> None:
+        panel = ctk.CTkFrame(
+            page, fg_color=COLORS["white"], border_color=COLORS["border"],
+            border_width=1, corner_radius=12,
+        )
+        panel.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(16, 0))
+        panel.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            panel, text="RENEWALS DUE", font=ctk.CTkFont(size=10, weight="bold"),
+            text_color=COLORS["warning"], anchor="w",
+        ).grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 3))
+        ctk.CTkLabel(
+            panel,
+            text=f"Renewals due ({len(renewals)})",
+            font=ctk.CTkFont(size=17, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 4))
+        ctk.CTkLabel(
+            panel,
+            text=f"Published listings not renewed in the last {renewal_days} "
+                 "day(s). Renew them yourself on Facebook, then mark them here.",
+            font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+            wraplength=900, justify=tk.LEFT,
+        ).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 10))
+        if not renewals:
+            ctk.CTkLabel(
+                panel, text="Nothing due for renewal.",
+                font=ctk.CTkFont(size=13), text_color=COLORS["muted"], anchor="w",
+            ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 16))
+            return
+        for index, (kind, listing_id, title, age_days) in enumerate(renewals):
+            age = (
+                "published date unknown" if age_days is None
+                else f"{age_days} day(s) since published/renewed"
+            )
+            ctk.CTkLabel(
+                panel, text=f"{title}  —  {age}",
+                font=ctk.CTkFont(size=13), text_color=COLORS["text"], anchor="w",
+                wraplength=700, justify=tk.LEFT,
+            ).grid(row=3 + index, column=0, sticky="ew", padx=18,
+                   pady=(4, 12 if index == len(renewals) - 1 else 4))
+            self._secondary_button(
+                panel, "Mark renewed",
+                lambda k=kind, rid=listing_id: self._mark_renewed(k, rid, "Dashboard"),
+                width=130,
+            ).grid(row=3 + index, column=1, sticky="e", padx=(10, 18),
+                   pady=(4, 12 if index == len(renewals) - 1 else 4))
+
+    def _mark_renewed(self, kind: str, listing_id: int, refresh_page: str) -> None:
+        try:
+            with self._session() as session:
+                if kind == "Items":
+                    services.mark_renewed(session, product_id=listing_id)
+                else:
+                    services.mark_renewed(session, vehicle_id=listing_id)
+        except Exception as error:
+            self._show_error(error)
+            return
+        self.show_page(refresh_page)
+
     # ------------------------------------------------------------------
     # Products / Vehicles
     # ------------------------------------------------------------------
@@ -635,6 +715,8 @@ class MarketplaceListingManager(ctk.CTk):
                         "id": product.id, "title": product.title,
                         "subtitle": subtitle, "price": product.price,
                         "status": product.status,
+                        "published_at": product.published_at,
+                        "last_renewed_at": product.last_renewed_at,
                         "groups": "; ".join(g.name for g in product.groups),
                     })
             else:
@@ -647,6 +729,8 @@ class MarketplaceListingManager(ctk.CTk):
                         "id": vehicle.id, "title": vehicle.display_title,
                         "subtitle": "  •  ".join(part for part in bits if part),
                         "price": vehicle.price, "status": vehicle.status,
+                        "published_at": vehicle.published_at,
+                        "last_renewed_at": vehicle.last_renewed_at,
                         "groups": "; ".join(g.name for g in vehicle.groups),
                     })
 
@@ -667,6 +751,18 @@ class MarketplaceListingManager(ctk.CTk):
                 text_color=COLORS["text"], anchor="w",
             ).grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 2))
             detail = row_data["subtitle"]
+            if row_data["status"] == "published":
+                dates = []
+                if row_data.get("published_at"):
+                    dates.append(
+                        f"Published {self._format_datetime(row_data['published_at'])}"
+                    )
+                if row_data.get("last_renewed_at"):
+                    dates.append(
+                        f"Renewed {self._format_datetime(row_data['last_renewed_at'])}"
+                    )
+                if dates:
+                    detail = f"{detail}   |   {'   |   '.join(dates)}" if detail else "   |   ".join(dates)
             if row_data["groups"]:
                 detail = f"{detail}   |   Groups: {row_data['groups']}" if detail else f"Groups: {row_data['groups']}"
             ctk.CTkLabel(
@@ -684,15 +780,23 @@ class MarketplaceListingManager(ctk.CTk):
                 text_color=COLORS["navy"], fg_color="#EAF0F5",
                 corner_radius=8, width=92, height=28,
             ).grid(row=0, column=2, rowspan=2, sticky="e", padx=6)
+            if row_data["status"] == "published":
+                self._secondary_button(
+                    card, "Renew",
+                    lambda rid=row_data["id"]: self._mark_renewed(
+                        self.products_kind, rid, "Products"
+                    ),
+                    width=80,
+                ).grid(row=0, column=3, rowspan=2, sticky="e", padx=6)
             self._secondary_button(
                 card, "Edit",
                 lambda rid=row_data["id"]: self._open_listing_form(rid), width=80,
-            ).grid(row=0, column=3, rowspan=2, sticky="e", padx=6)
+            ).grid(row=0, column=4, rowspan=2, sticky="e", padx=6)
             self._danger_button(
                 card, "Delete",
                 lambda rid=row_data["id"], t=row_data["title"]: self._delete_listing(rid, t),
                 width=80,
-            ).grid(row=0, column=4, rowspan=2, sticky="e", padx=(6, 14))
+            ).grid(row=0, column=5, rowspan=2, sticky="e", padx=(6, 14))
 
     def _set_products_kind(self, kind: str) -> None:
         self.products_kind = kind
@@ -798,6 +902,32 @@ class MarketplaceListingManager(ctk.CTk):
 
         noun = "product" if self.products_kind == "Items" else "vehicle"
         title = f"{'Edit' if listing_id else 'Add'} {noun}"
+        try:
+            with self._session() as session:
+                kind = "items" if self.products_kind == "Items" else "vehicles"
+                template_options = [
+                    (template.id, template.name)
+                    for template in services.list_templates(session, kind=kind)
+                ]
+        except Exception:
+            template_options = []
+
+        def apply_template(values: dict, template_id: int) -> tuple[str, str]:
+            listing = dict(values)
+            try:
+                listing["price"] = float(str(listing.get("price", "")).replace(",", ""))
+            except ValueError:
+                listing["price"] = None
+            for numeric in ("year", "mileage"):
+                try:
+                    listing[numeric] = int(str(listing.get(numeric, "")).replace(",", ""))
+                except ValueError:
+                    listing[numeric] = None
+            with self._session() as session:
+                template = services.get_template(session, template_id)
+                if template is None:
+                    raise ValueError("That template no longer exists.")
+                return services.render_template(template, listing)
 
         def save(values: dict) -> None:
             groups = [name.strip() for name in values.pop("groups", "").split(";") if name.strip()]
@@ -814,9 +944,15 @@ class MarketplaceListingManager(ctk.CTk):
                         services.update_vehicle(session, listing_id, values, group_names=groups)
             self.show_page("Products")
 
-        self._open_form_dialog(title, self._listing_form_fields(existing), save)
+        self._open_form_dialog(
+            title, self._listing_form_fields(existing), save,
+            template_options=template_options, on_apply_template=apply_template,
+        )
 
-    def _open_form_dialog(self, title: str, fields: list[dict], on_save) -> None:
+    def _open_form_dialog(
+        self, title: str, fields: list[dict], on_save,
+        hint: str = "", template_options=None, on_apply_template=None,
+    ) -> None:
         dialog = ctk.CTkToplevel(self)
         dialog.title(title)
         dialog.geometry("560x680")
@@ -824,15 +960,26 @@ class MarketplaceListingManager(ctk.CTk):
         dialog.transient(self)
         dialog.grab_set()
         dialog.grid_columnconfigure(0, weight=1)
-        dialog.grid_rowconfigure(1, weight=1)
+        dialog.grid_rowconfigure(2, weight=1)
 
         ctk.CTkLabel(
             dialog, text=title, font=ctk.CTkFont(size=20, weight="bold"),
             text_color=COLORS["text"], anchor="w",
         ).grid(row=0, column=0, sticky="ew", padx=24, pady=(20, 12))
 
+        top = ctk.CTkFrame(dialog, fg_color="transparent")
+        top.grid(row=1, column=0, sticky="ew", padx=24)
+        top.grid_columnconfigure(0, weight=1)
+        rendered_title_label = None
+        if hint:
+            ctk.CTkLabel(
+                top, text=hint, font=ctk.CTkFont(size=12),
+                text_color=COLORS["muted"], anchor="w",
+                wraplength=510, justify=tk.LEFT,
+            ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+
         body = ctk.CTkScrollableFrame(dialog, fg_color="transparent")
-        body.grid(row=1, column=0, sticky="nsew", padx=24)
+        body.grid(row=2, column=0, sticky="nsew", padx=24)
         body.grid_columnconfigure(0, weight=1)
 
         widgets: dict[str, object] = {}
@@ -864,17 +1011,70 @@ class MarketplaceListingManager(ctk.CTk):
             widget.grid(row=index * 2 + 1, column=0, sticky="ew")
             widgets[field["key"]] = (field["kind"], widget)
 
-        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
-        buttons.grid(row=2, column=0, sticky="ew", padx=24, pady=18)
-        buttons.grid_columnconfigure(0, weight=1)
-
-        def collect_and_save() -> None:
+        def collect_values() -> dict[str, str]:
             values: dict[str, str] = {}
             for key, (kind, widget) in widgets.items():
                 if kind == "text":
                     values[key] = widget.get("1.0", "end").strip()
                 else:
                     values[key] = widget.get().strip()
+            return values
+
+        if template_options and on_apply_template is not None:
+            template_ids = {name: tid for tid, name in template_options}
+            bar = ctk.CTkFrame(top, fg_color="transparent")
+            bar.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+            bar.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(
+                bar, text="Apply template", font=ctk.CTkFont(size=12, weight="bold"),
+                text_color=COLORS["muted"], anchor="w",
+            ).grid(row=0, column=0, sticky="w", padx=(0, 10))
+            template_menu = ctk.CTkOptionMenu(
+                bar, values=[name for _tid, name in template_options], height=36,
+                fg_color=COLORS["white"], button_color=COLORS["navy"],
+                button_hover_color=COLORS["teal"], text_color=COLORS["text"],
+            )
+            template_menu.set(template_options[0][1])
+            template_menu.grid(row=0, column=1, sticky="ew", padx=(0, 10))
+
+            def apply_selected_template() -> None:
+                try:
+                    rendered_title, rendered_description = on_apply_template(
+                        collect_values(), template_ids[template_menu.get()]
+                    )
+                except Exception as error:
+                    messagebox.showerror("Listora", str(error), parent=dialog)
+                    return
+                if "title" in widgets and rendered_title:
+                    _kind, title_widget = widgets["title"]
+                    title_widget.delete(0, "end")
+                    title_widget.insert(0, rendered_title)
+                elif rendered_title_label is not None:
+                    rendered_title_label.configure(
+                        text=f"Rendered title: {rendered_title}"
+                    )
+                if "description" in widgets:
+                    _kind, description_widget = widgets["description"]
+                    description_widget.delete("1.0", "end")
+                    description_widget.insert("1.0", rendered_description)
+
+            self._secondary_button(
+                bar, "Apply", apply_selected_template, width=90,
+            ).grid(row=0, column=2, sticky="e")
+            if "title" not in widgets:
+                rendered_title_label = ctk.CTkLabel(
+                    top, text="", font=ctk.CTkFont(size=12),
+                    text_color=COLORS["navy"], anchor="w",
+                    wraplength=510, justify=tk.LEFT,
+                )
+                rendered_title_label.grid(row=2, column=0, sticky="ew", pady=(2, 6))
+
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.grid(row=3, column=0, sticky="ew", padx=24, pady=18)
+        buttons.grid_columnconfigure(0, weight=1)
+
+        def collect_and_save() -> None:
+            values = collect_values()
             try:
                 on_save(values)
             except Exception as error:
@@ -888,6 +1088,193 @@ class MarketplaceListingManager(ctk.CTk):
         self._primary_button(buttons, "Save", collect_and_save, width=130).grid(
             row=0, column=2, sticky="e"
         )
+
+
+    # ------------------------------------------------------------------
+    # Templates
+    # ------------------------------------------------------------------
+
+    def _render_templates(self) -> None:
+        page = self._scroll_page(
+            "Templates",
+            "Listing Templates",
+            "Reusable title and description text with placeholders such as "
+            "{title}, {brand}, {price}, {year}, {make}, and {model}. Apply a "
+            "template from the Products add/edit form, or preview it below.",
+        )
+
+        with self._session() as session:
+            templates = [
+                (t.id, t.name, t.kind, t.title_template)
+                for t in services.list_templates(session)
+            ]
+            listings = [
+                (f"Item #{p.id}: {p.title}", "Items", p.id)
+                for p in services.list_products(session)
+            ] + [
+                (f"Vehicle #{v.id}: {v.display_title}", "Vehicles", v.id)
+                for v in services.list_vehicles(session)
+            ]
+
+        header = ctk.CTkFrame(page, fg_color="transparent")
+        header.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            header, text="Your templates", font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).grid(row=0, column=0, sticky="w")
+        self._primary_button(
+            header, "Add template", lambda: self._open_template_form(None), width=150,
+        ).grid(row=0, column=1, sticky="e")
+
+        row = 2
+        if not templates:
+            self._empty_state(page, row, "No templates yet. Add one to get started.")
+            row += 1
+        for template_id, name, kind, title_template in templates:
+            card = self._card(page, row, pady=(0, 10))
+            card.grid_columnconfigure(0, weight=1)
+            ctk.CTkLabel(
+                card, text=name, font=ctk.CTkFont(size=15, weight="bold"),
+                text_color=COLORS["text"], anchor="w",
+            ).grid(row=0, column=0, sticky="ew", padx=18, pady=(12, 2))
+            ctk.CTkLabel(
+                card,
+                text=f"Kind: {kind}   |   Title: {title_template or '—'}",
+                font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+                wraplength=620, justify=tk.LEFT,
+            ).grid(row=1, column=0, sticky="ew", padx=18, pady=(0, 12))
+            self._secondary_button(
+                card, "Edit",
+                lambda tid=template_id: self._open_template_form(tid), width=80,
+            ).grid(row=0, column=1, rowspan=2, sticky="e", padx=6)
+            self._danger_button(
+                card, "Delete",
+                lambda tid=template_id, n=name: self._delete_template(tid, n),
+                width=80,
+            ).grid(row=0, column=2, rowspan=2, sticky="e", padx=(6, 14))
+            row += 1
+
+        self._section_title(page, row, "Preview")
+        row += 1
+        card = self._card(page, row)
+        if not templates or not listings:
+            ctk.CTkLabel(
+                card,
+                text="Add at least one template and one product or vehicle "
+                     "to preview rendered text here.",
+                font=ctk.CTkFont(size=13), text_color=COLORS["muted"], anchor="w",
+                wraplength=850, justify=tk.LEFT,
+            ).pack(fill="x", padx=18, pady=16)
+            return
+        form = ctk.CTkFrame(card, fg_color="transparent")
+        form.pack(fill="x", padx=18, pady=16)
+        form.grid_columnconfigure(0, weight=1)
+        form.grid_columnconfigure(1, weight=1)
+        template_menu = ctk.CTkOptionMenu(
+            form, values=[name for _id, name, _k, _t in templates], height=38,
+            fg_color=COLORS["white"], button_color=COLORS["navy"],
+            button_hover_color=COLORS["teal"], text_color=COLORS["text"],
+        )
+        template_menu.set(templates[0][1])
+        template_menu.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+        listing_menu = ctk.CTkOptionMenu(
+            form, values=[label for label, _k, _id in listings], height=38,
+            fg_color=COLORS["white"], button_color=COLORS["navy"],
+            button_hover_color=COLORS["teal"], text_color=COLORS["text"],
+        )
+        listing_menu.set(listings[0][0])
+        listing_menu.grid(row=0, column=1, sticky="ew", padx=(0, 10))
+        template_ids = {name: tid for tid, name, _k, _t in templates}
+        listing_map = {label: (kind, lid) for label, kind, lid in listings}
+        self._primary_button(
+            form, "Preview",
+            lambda: self._preview_template(
+                template_ids[template_menu.get()],
+                *listing_map[listing_menu.get()],
+            ),
+            width=120,
+        ).grid(row=0, column=2, sticky="e")
+        if self.template_preview:
+            ctk.CTkLabel(
+                card, text=self.template_preview, font=ctk.CTkFont(size=13),
+                text_color=COLORS["text"], anchor="w",
+                wraplength=850, justify=tk.LEFT,
+            ).pack(fill="x", padx=18, pady=(0, 16))
+
+    def _preview_template(self, template_id: int, kind: str, listing_id: int) -> None:
+        try:
+            with self._session() as session:
+                template = services.get_template(session, template_id)
+                listing = (
+                    services.get_product(session, listing_id)
+                    if kind == "Items"
+                    else services.get_vehicle(session, listing_id)
+                )
+                if template is None or listing is None:
+                    raise ValueError("That template or listing no longer exists.")
+                title, description = services.render_template(template, listing)
+        except Exception as error:
+            self._show_error(error)
+            return
+        self.template_preview = f"Title: {title}\n\nDescription:\n{description}"
+        self.show_page("Templates")
+
+    def _open_template_form(self, template_id: int | None) -> None:
+        existing = None
+        if template_id is not None:
+            try:
+                with self._session() as session:
+                    template = services.get_template(session, template_id)
+                    if template is None:
+                        raise ValueError("That template no longer exists.")
+                    existing = {
+                        "name": template.name, "kind": template.kind,
+                        "title_template": template.title_template,
+                        "description_template": template.description_template,
+                    }
+            except Exception as error:
+                self._show_error(error)
+                return
+        values = existing or {}
+        fields = [
+            {"key": "name", "label": "Name *", "kind": "entry",
+             "value": values.get("name", "")},
+            {"key": "kind", "label": "Kind", "kind": "option",
+             "options": ["items", "vehicles", "both"],
+             "value": values.get("kind", "both")},
+            {"key": "title_template", "label": "Title template", "kind": "entry",
+             "value": values.get("title_template", "")},
+            {"key": "description_template", "label": "Description template",
+             "kind": "text", "value": values.get("description_template", "")},
+        ]
+
+        def save(form_values: dict) -> None:
+            with self._session() as session:
+                if template_id is None:
+                    services.create_template(session, data=form_values)
+                else:
+                    services.update_template(session, template_id, data=form_values)
+            self.show_page("Templates")
+
+        self._open_form_dialog(
+            f"{'Edit' if template_id else 'Add'} template", fields, save,
+            hint="Placeholders — items: {title} {brand} {category} {condition} "
+                 "{price} {location}. Vehicles: {year} {make} {model} "
+                 "{mileage} {fuel_type} {vehicle_type} {price} {location} "
+                 "{title}. Unknown placeholders are left as written.",
+        )
+
+    def _delete_template(self, template_id: int, name: str) -> None:
+        if not self._confirm(f"Delete template '{name}'?"):
+            return
+        try:
+            with self._session() as session:
+                services.delete_template(session, template_id)
+        except Exception as error:
+            self._show_error(error)
+            return
+        self.show_page("Templates")
 
     # ------------------------------------------------------------------
     # Bulk import
@@ -1734,8 +2121,34 @@ class MarketplaceListingManager(ctk.CTk):
         )
         currency_entry.insert(0, self.currency_symbol)
         currency_entry.pack(side="left", padx=(0, 10))
+
+        ctk.CTkLabel(
+            card, text="Renewal reminder after (days)",
+            font=ctk.CTkFont(size=16, weight="bold"),
+            text_color=COLORS["text"], anchor="w",
+        ).pack(fill="x", padx=18, pady=(4, 4))
+        ctk.CTkLabel(
+            card,
+            text="Published listings not renewed within this many days appear "
+                 "under Renewals due on the Dashboard.",
+            font=ctk.CTkFont(size=12), text_color=COLORS["muted"], anchor="w",
+            wraplength=850, justify=tk.LEFT,
+        ).pack(fill="x", padx=18, pady=(0, 10))
+        renewal_form = ctk.CTkFrame(card, fg_color="transparent")
+        renewal_form.pack(fill="x", padx=18, pady=(0, 16))
+        renewal_entry = ctk.CTkEntry(
+            renewal_form, height=40, width=160, fg_color=COLORS["white"],
+            border_color=COLORS["border"], text_color=COLORS["text"],
+        )
+        try:
+            with self._session() as session:
+                renewal_entry.insert(0, str(services.renewal_days(session)))
+        except Exception:
+            renewal_entry.insert(0, "7")
+        renewal_entry.pack(side="left", padx=(0, 10))
         self._primary_button(
-            form, "Save", lambda: self._save_settings(currency_entry), width=120,
+            renewal_form, "Save",
+            lambda: self._save_settings(currency_entry, renewal_entry), width=120,
         ).pack(side="left")
 
         card = self._card(page, 2)
@@ -1766,11 +2179,18 @@ class MarketplaceListingManager(ctk.CTk):
             wraplength=850, justify=tk.LEFT,
         ).pack(fill="x", padx=18, pady=(4, 16))
 
-    def _save_settings(self, currency_entry) -> None:
+    def _save_settings(self, currency_entry, renewal_entry=None) -> None:
         symbol = currency_entry.get().strip() or "$"
         try:
+            renewal_days = None
+            if renewal_entry is not None:
+                renewal_days = services.validate_renewal_days(
+                    renewal_entry.get().strip()
+                )
             with self._session() as session:
                 services.set_setting(session, "currency_symbol", symbol)
+                if renewal_days is not None:
+                    services.set_setting(session, "renewal_days", str(renewal_days))
         except Exception as error:
             self._show_error(error)
             return
@@ -1800,7 +2220,11 @@ class MarketplaceListingManager(ctk.CTk):
             "It is a manual checklist: post each listing yourself on "
             "Facebook, then mark it done here.\n"
             "4. Publishing History keeps a local log of imports, edits, and "
-            "checklist changes.\n\n"
+            "checklist changes.\n"
+            "5. Use Templates to generate consistent titles and descriptions "
+            "with placeholders, and watch Renewals due on the Dashboard for "
+            "published listings that need refreshing (you renew them yourself, "
+            "then mark them renewed here).\n\n"
             "YOUR DATA\n"
             "Everything is stored locally in a SQLite database in your user "
             "data directory (see Settings for the exact path). Image files "
