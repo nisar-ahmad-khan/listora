@@ -17,7 +17,7 @@ as such in the application.
 | 7 | Account/session and supported group workflows | Account labels and group management implemented; no login, session, or group-posting workflows |
 | 8 | History, settings, and diagnostics | Activity history, settings, and Commerce Manager catalogue feed export implemented; diagnostics/backup/restore pending |
 | 9 | Tests, performance, and security review | Backend test suite added; full review pending |
-| 10 | Windows packaging and distribution documentation | Pending |
+| 10 | Windows packaging and distribution documentation | Spec + build scripts ready and Linux-verified; Windows build must be run on Windows (no cross-compile) |
 
 ## Phase 1 — Audit and architecture
 
@@ -145,13 +145,27 @@ tests still pass. A full security review is pending.
 Add a PyInstaller configuration, first-run initialization, user-data paths,
 and installation/build/security documentation. Verify a clean Windows build.
 
+**Current delivery:** `listora.spec` (onedir, windowed, UPX off, legacy
+Selenium automation excluded from the bundle), `build_windows.bat`, and
+`build_linux.sh` are in place, and `desktop_app.py` resolves bundled
+resources (the example CSVs) both from source and when frozen. The spec was
+verified by building and smoke-running the Linux binary; PyInstaller does
+not cross-compile, so `dist\Listora\Listora.exe` itself is produced by
+running `build_windows.bat` on Windows. User data already lives in
+`%LOCALAPPDATA%\Listora`, outside the app folder, so upgrades keep data.
+Still pending: a verified clean Windows build, code signing (unsigned
+builds trigger a SmartScreen "unknown publisher" warning), a custom icon,
+and an installer.
+
 ## Current limitations
 
 The desktop app does not post to Facebook or automate a browser in any way;
 publishing is a manual checklist, and the catalogue export only generates a
 feed file for the user to upload through Meta Commerce Manager. XLSX import,
 column mapping, image
-previews/ordering, diagnostics, backup/restore,
-and Windows packaging are not implemented. The existing `main.py` automation
+previews/ordering, diagnostics, and backup/restore
+are not implemented. Windows packaging is ready to build
+(`build_windows.bat` + `listora.spec`, Linux-verified) but the .exe itself
+must be built on Windows and is unsigned. The existing `main.py` automation
 remains separate and can still affect live accounts if explicitly run; the
 desktop UI must not invoke it.
