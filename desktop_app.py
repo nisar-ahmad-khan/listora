@@ -11,6 +11,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -27,7 +28,23 @@ from marketplace_manager.database import (
 
 
 APP_ROOT = Path(__file__).resolve().parent
-CSV_DIRECTORY = APP_ROOT / "csvs"
+
+
+def resource_path(relative: str) -> Path:
+    """Resolve a bundled resource in dev and in the PyInstaller build.
+
+    When frozen (onedir), PyInstaller sets ``sys._MEIPASS`` to the
+    ``_internal`` folder where bundled data files land. When running from
+    source there is no ``_MEIPASS``, so resources resolve next to this file.
+    """
+    base = Path(getattr(sys, "_MEIPASS", APP_ROOT))
+    candidate = base / relative
+    if candidate.exists():
+        return candidate
+    return APP_ROOT / relative
+
+
+CSV_DIRECTORY = resource_path("csvs")
 
 COLORS = {
     "background": "#F4F7FA",
