@@ -10,7 +10,7 @@ as such in the application.
 | --- | --- | --- |
 | 1 | Audit, implementation plan, and technical architecture | Complete |
 | 2 | Desktop foundation, navigation, and data-backed dashboard | Complete (dashboard now reads the database; visual refinement remains) |
-| 3 | SQLite/SQLAlchemy database and product management | Complete |
+| 3 | SQLite/SQLAlchemy database and product management | Complete (incl. listing templates and renewal tracking; lightweight column migration for older databases) |
 | 4 | Image library, selection, and product image assignment | Implemented in basic form (register, exists check, assign; no previews/ordering yet) |
 | 5 | CSV/XLSX import, mapping, validation, and results | CSV import implemented (legacy schemas, validation, per-row errors, batch history); XLSX and column mapping pending |
 | 6 | Publishing queue and job lifecycle | Implemented as a manual checklist only (add / mark done / cancel); no posting automation |
@@ -55,8 +55,12 @@ activity log, account labels, settings) stored in a per-user data directory
 (`%LOCALAPPDATA%\Listora` on Windows, `~/.listora` elsewhere, overridable via
 `LISTORA_DATA_DIR`). `marketplace_manager/services.py` provides validated CRUD,
 search, and status filtering for products and vehicles, wired into the
-Products page. Schema migrations are not implemented yet — tables are created
-if missing.
+Products page. Listing templates (placeholder title/description text, seeded
+defaults, apply/preview in the UI) and renewal tracking (published/renewed
+dates, stale-listing detection, Dashboard Renewals due panel) are
+implemented. `init_db` creates missing tables and adds post-release
+columns (`published_at`, `last_renewed_at`) to existing databases via a
+lightweight SQLite migration; a full migration framework is not used.
 
 ## Phase 4 — Image library
 
@@ -91,7 +95,9 @@ for visibility manipulation.
 
 **Current delivery:** the queue is a manual publishing checklist. The user
 adds a product/vehicle, posts it themselves on Facebook, then marks it done
-(or cancels). The app never posts, reposts, renews, or deletes listings.
+(or cancels). The app never posts, reposts, renews, or deletes listings; marking a
+checklist item done records the listing as published locally so renewal
+tracking can remind the user to refresh it themselves.
 
 ## Phase 7 — Account and group workflows
 
@@ -109,7 +115,8 @@ Implement persistent activity, local diagnostics with sensitive data redaction,
 settings, backup/restore, and export.
 
 **Current delivery:** a persistent activity log (Publishing History page),
-settings (currency symbol; data directory/database path display), and a
+settings (currency symbol, renewal reminder window; data
+directory/database path display), and a
 Facebook Shops / Meta Commerce Manager catalogue feed export
 (`marketplace_manager/catalogue.py`, Catalogue Export page): items and
 vehicles feed CSVs generated locally for the user to upload themselves
@@ -128,7 +135,9 @@ validation, groups, CSV import (including skipped invalid rows), image
 registration, queue lifecycle, settings, account labels, dashboard stats, and
 activity logging against a temporary database; `tests/test_catalogue.py`
 covers the Commerce Manager feed export (row format, condition mapping,
-skipped rows, image URL resolution). The legacy dashboard-data
+skipped rows, image URL resolution); `tests/test_templates_renewals.py`
+covers template CRUD/rendering/apply, seeded defaults, renewal staleness,
+queue-completion publishing, and migration of a pre-existing database. The legacy dashboard-data
 tests still pass. A full security review is pending.
 
 ## Phase 10 — Windows distribution
@@ -142,7 +151,7 @@ The desktop app does not post to Facebook or automate a browser in any way;
 publishing is a manual checklist, and the catalogue export only generates a
 feed file for the user to upload through Meta Commerce Manager. XLSX import,
 column mapping, image
-previews/ordering, schema migrations, diagnostics, backup/restore,
+previews/ordering, diagnostics, backup/restore,
 and Windows packaging are not implemented. The existing `main.py` automation
 remains separate and can still affect live accounts if explicitly run; the
 desktop UI must not invoke it.
